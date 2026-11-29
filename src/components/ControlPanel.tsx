@@ -178,7 +178,8 @@ export default function ControlPanel(props: Props) {
 
         <p class="fineprint solution-hint">
           A particle whose sign-rounded assignment satisfies every clause and
-          sits near a ±1 corner grows, glows green, and freezes.
+          sits near a ±1 corner grows, glows green, and freezes. Found
+          assignments are listed as booleans in the Solutions panel.
         </p>
 
         <div class="row">

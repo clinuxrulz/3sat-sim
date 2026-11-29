@@ -25,7 +25,7 @@ export type SimParams = {
 };
 
 export const DEFAULT_PARAMS: SimParams = {
-  viewMode: "atlas",
+  viewMode: "single",
   atlasSize: 8,
   showAtlasCodes: true,
   clauseStrength: 2.4,
@@ -56,6 +56,18 @@ export type ViewInfo = {
   vTop: number[];
 };
 
+/**
+ * One distinct satisfying assignment found by the particles. `assignment[k]`
+ * is the sign-rounded boolean value of variable `k` (0-based), and `count` is
+ * how many green particles currently sit at that corner.
+ */
+export type SolutionInfo = {
+  assignment: boolean[];
+  count: number;
+  margin: number;
+  closeness: number;
+};
+
 export type GpuStats = {
   fps: number;
   backend: string;
@@ -63,6 +75,8 @@ export type GpuStats = {
   numVars: number;
   clauseCount: number;
   views: ViewInfo[];
+  solutions: SolutionInfo[];
+  solutionParticles: number;
 };
 
 export type GpuCallbacks = {

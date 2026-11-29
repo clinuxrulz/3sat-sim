@@ -2,8 +2,9 @@
 
 A toy N-dimensional particle simulation where the clauses of a 3-SAT problem
 are repulsion objects. Particles are pushed out of the forbidden corner each
-clause describes, repel each other, and are shown through a large atlas of
-Gray-coded 2-D projections of the N-dimensional state. A particle whose
+clause describes, repel each other, and are shown through a drifting 2-D slice
+(or an optional atlas of Gray-coded projections) of the N-dimensional state. A
+particle whose
 sign-rounded assignment satisfies every clause grows, glows green, and freezes
 in place.
 
@@ -46,6 +47,13 @@ find a CNF file:
 - **Tiny** — 3 variables, 2 clauses
 - **Unsat** — all eight clauses over 3 variables
 - **Planted 8×16**, **Random 10×24**, **Planted 12×30**, **Planted 16×40**
+- **Hard 24×102** — two satisfying assignments
+- **Hard 28×119** — a single satisfying assignment
+- **Hard 32×160** — a denser single-solution instance
+
+The hard samples are near or above the 3-SAT satisfiability threshold, so the
+particles usually need a while to find a green corner (and the 32-variable
+problem is noticeably heavier on the GPU).
 
 You can also paste DIMACS CNF into the textarea, drop a `.cnf` file on it, or
 use the **Upload .cnf** button. The header is optional; clauses may span lines.
@@ -95,7 +103,7 @@ screen y = p · v
 residual = sqrt(|p|² - (p·u)² - (p·v)²)
 ```
 
-The default view is an **8 × 8 atlas** of 64 different 2-D contrast projections
+The optional atlas is an **8 × 8 grid** of 64 different 2-D contrast projections
 of the same simulation; **16 × 16** gives the full 256-tile version. This is
 not Huffman coding — it is a **binary reflected Gray code**
 (`g = i ^ (i >> 1)`). Each tile's index gives a Gray-code bit pattern; the bits
@@ -109,10 +117,11 @@ flips a variable's contribution, so the projection changes by one axis
 reflection rather than jumping to an unrelated basis. The heat map is
 continuous inside a tile, but it is not a single continuous field across tile
 boundaries, because each tile is a different projection. The **Single slice**
-layout is the continuous version; the atlas is for browsing many projections
-at once. `Re-permute atlas` rotates which variables the Gray bits address.
+layout is the continuous version and is the default; the atlas is for browsing
+many projections at once. `Re-permute atlas` rotates which variables the Gray
+bits address.
 
-A **Single slice** layout is also available. It uses one random orthonormal
+The **Single slice** layout uses one random orthonormal
 pair, with a slow Givens drift through N-space and an independent in-plane
 spin. The depth cue maps `residual` to brightness: particles near the slice
 glow, particles in the hidden dimensions fade. Screen coordinates are
@@ -129,6 +138,14 @@ solution when every clause is satisfied with a small positive margin.
 Those particles are frozen (their velocity is zeroed), drawn 1.8× larger, and
 tinted green in every atlas tile and in the single-slice view. If the formula
 is unsatisfiable, none glow.
+
+The **Solutions** panel in the lower-left lists the distinct assignments found
+so far. Each row shows the sign-rounded coordinates as boolean variable values
+(`x3 = true`, `x7 = false`, …) and how many green particles share that corner.
+The list is collapsed by default on phones and expands from the bottom of the
+canvas. A small solution-data pass packs each particle's rounded assignment
+into an RGBA8 texture; the CPU reads it back a few times per second, which is
+cheap compared with reading the floating-point particle state.
 
 ## The heat map
 
@@ -167,7 +184,8 @@ sub-viewports for the atlas.
   runs once per frame; only the projection and draw are repeated per tile.
 - **Solutions:** one extra `P × 1` pass after integration marks particles whose
   rounded assignment satisfies the whole formula; the particle vertex shader
-  uses that flag for size and green tint.
+  uses that flag for size and green tint. A companion `P × ceil(N/4)` pass
+  packs the boolean assignment into bytes for the Solutions panel.
 
 ### Quality
 
@@ -191,8 +209,11 @@ Approximate comfortable ranges:
   codes, heat map on/off and intensity, clause markers, drift/spin (single
   slice), zoom, particle size, depth cue
 - **Quality:** sampled neighbours and count, force packed16 fallback
+- **Solutions:** expandable lower-left panel with boolean assignments and the
+  number of green particles at each one
 - **Mobile:** the canvas fills the screen and a floating **Controls** button
-  opens the settings drawer; tap a tile to read its Gray code
+  opens the settings drawer; tap a tile to read its Gray code. The Solutions
+  panel starts collapsed and expands upward above the safe-area inset.
 
 The frame rate and active backend are shown in the panel. `Force packed16
 fallback` is useful for testing the portable path even when float targets are
@@ -211,6 +232,7 @@ src/
   gpu/types.ts             params and stats types
   components/SimulationView.tsx  canvas, atlas codes, single label, lifecycle
   components/ControlPanel.tsx    the control surface
+  components/SolutionsPanel.tsx  expandable list of found assignments
   App.tsx                  app state, parsing, uploads
 ```
 

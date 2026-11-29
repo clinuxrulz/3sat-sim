@@ -54,6 +54,7 @@ export type ShaderSet = {
   clauseDisplayFragment: string;
   heatFragment: string;
   solutionFragment: string;
+  solutionDataFragment: string;
   particleVertex: string;
   particleFragment: string;
   clauseVertex: string;
@@ -601,6 +602,27 @@ function solutionFragment(config: SimConfig): string {
   );
 }
 
+function solutionDataFragment(config: SimConfig): string {
+  const { mode, numVars } = config;
+  return compileGlsl.fragment(
+    Fn(() => {
+      const particle = int(fragCoord().x);
+      const row = int(fragCoord().y);
+      const components = [0, 1, 2, 3].map((lane) =>
+        row.mul(4).add(lane),
+      );
+      const signs = components.map((component) => {
+        // Clamp the read so padding lanes never leave the position texture.
+        const safe = min(component, numVars - 1);
+        const value = readScalar(uPos, particle, safe, mode);
+        const valid = component.lessThan(numVars).select(1, 0);
+        return step(0, value).mul(valid);
+      });
+      return vec4(signs[0], signs[1], signs[2], signs[3]);
+    })(),
+  );
+}
+
 function particleVertexSource(
   useSpeed: boolean,
   useSolution: boolean,
@@ -669,6 +691,7 @@ export function buildShaders(config: SimConfig): ShaderSet {
     ),
     heatFragment: heatFragment(config),
     solutionFragment: solutionFragment(config),
+    solutionDataFragment: solutionDataFragment(config),
     particleVertex: particleVertexSource(true, true),
     particleFragment: particleFragmentSource(false),
     clauseVertex: particleVertexSource(false, false),

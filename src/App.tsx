@@ -1,6 +1,7 @@
 import { createSignal, Show } from "solid-js";
 import ControlPanel from "./components/ControlPanel";
 import SimulationView from "./components/SimulationView";
+import SolutionsPanel from "./components/SolutionsPanel";
 import {
   DEFAULT_SAMPLE,
   SAMPLE_PROBLEMS,
@@ -153,6 +154,8 @@ export default function App() {
           onStats={setStats}
           onError={setGpuError}
         />
+
+        <SolutionsPanel solutions={stats()?.solutions ?? []} />
 
         <div
           class="menu-backdrop"

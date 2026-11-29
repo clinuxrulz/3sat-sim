@@ -25,7 +25,13 @@ import {
   type ShaderSet,
   type SimConfig,
 } from "./shaders";
-import type { GpuCallbacks, GpuStats, SimParams, ViewInfo } from "./types";
+import type {
+  GpuCallbacks,
+  GpuStats,
+  SimParams,
+  SolutionInfo,
+  ViewInfo,
+} from "./types";
 import { LIMITS } from "../limits";
 
 const MAX_VARS = LIMITS.maxVars;
@@ -51,6 +57,7 @@ type Programs = {
   clauseDisplay: ProgramInfo;
   heat: ProgramInfo;
   solution: ProgramInfo;
+  solutionData: ProgramInfo;
   particle: ProgramInfo;
   clause: ProgramInfo;
 };
@@ -103,6 +110,7 @@ export class GpuSim {
   private displayRT: RenderTarget | null = null;
   private clauseDisplayRT: RenderTarget | null = null;
   private solutionRT: RenderTarget | null = null;
+  private solutionDataRT: RenderTarget | null = null;
   private clauseVarsTex: WebGLTexture | null = null;
   private clauseQTex: WebGLTexture | null = null;
   private anchorTex: WebGLTexture | null = null;
@@ -120,6 +128,9 @@ export class GpuSim {
   private viewSignature = "";
   private atlasSeed = 0;
   private cur = 0;
+  private solutionRows = 1;
+  private solutions: SolutionInfo[] = [];
+  private solutionParticles = 0;
 
   private paused = false;
   private disposed = false;
@@ -228,6 +239,8 @@ export class GpuSim {
     if (this.disposed) return;
     this.uploadInitialState();
     this.clearSolution();
+    this.solutions = [];
+    this.solutionParticles = 0;
     this.cur = 0;
     this.accumulator = 0;
   }
@@ -365,6 +378,9 @@ export class GpuSim {
     this.numVars = n;
     this.clauseCount = m;
     this.rows = mode === "float32" ? Math.ceil(n / 4) : Math.ceil(n / 2);
+    this.solutionRows = Math.max(1, Math.ceil(n / 4));
+    this.solutions = [];
+    this.solutionParticles = 0;
 
     this.config = {
       particleCount: this.particleCount,
@@ -414,6 +430,11 @@ export class GpuSim {
       ),
       heat: compileProgram(gl, vertex, this.shaders.heatFragment),
       solution: compileProgram(gl, vertex, this.shaders.solutionFragment),
+      solutionData: compileProgram(
+        gl,
+        vertex,
+        this.shaders.solutionDataFragment,
+      ),
       particle: compileProgram(
         gl,
         this.shaders.particleVertex,
@@ -456,6 +477,12 @@ export class GpuSim {
       1,
       "packed16",
       new Uint8Array(this.particleCount * 4),
+    );
+    this.solutionDataRT = createTarget(
+      gl,
+      this.particleCount,
+      this.solutionRows,
+      "packed16",
     );
     this.cur = 0;
     this.accumulator = 0;
@@ -675,6 +702,7 @@ export class GpuSim {
     if (
       !this.programs ||
       !this.solutionRT ||
+      !this.solutionDataRT ||
       !this.posA ||
       !this.posB ||
       !this.clauseVarsTex ||
@@ -696,6 +724,15 @@ export class GpuSim {
     uniform1i(gl, this.programs.solution, "uPos", 0);
     uniform1i(gl, this.programs.solution, "uClauseVars", 1);
     uniform1i(gl, this.programs.solution, "uClauseQ", 2);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+
+    // Pack each particle's rounded ±1 assignment into a small RGBA8 texture so
+    // the CPU can list the distinct solutions without reading float state.
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.solutionDataRT.framebuffer);
+    gl.viewport(0, 0, this.particleCount, this.solutionRows);
+    gl.useProgram(this.programs.solutionData.program);
+    bindTexture(gl, 0, this.posTarget(this.cur).texture);
+    uniform1i(gl, this.programs.solutionData, "uPos", 0);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   }
 
@@ -871,7 +908,82 @@ export class GpuSim {
     return (index === 0 ? this.velA : this.velB)!;
   }
 
+  private readSolutions(): void {
+    if (
+      this.disposed ||
+      !this.solutionRT ||
+      !this.solutionDataRT ||
+      this.numVars < 1
+    ) {
+      return;
+    }
+
+    const gl = this.gl;
+    const p = this.particleCount;
+    const flags = new Uint8Array(p * 4);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.solutionRT.framebuffer);
+    gl.readPixels(0, 0, p, 1, gl.RGBA, gl.UNSIGNED_BYTE, flags);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+
+    const green: number[] = [];
+    for (let i = 0; i < p; i++) {
+      if (flags[i * 4]! > 127) green.push(i);
+    }
+    this.solutionParticles = green.length;
+    if (green.length === 0) {
+      this.solutions = [];
+      return;
+    }
+
+    const rows = this.solutionRows;
+    const data = new Uint8Array(p * rows * 4);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.solutionDataRT.framebuffer);
+    gl.readPixels(0, 0, p, rows, gl.RGBA, gl.UNSIGNED_BYTE, data);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+
+    type Entry = SolutionInfo & { key: string };
+    const unique = new Map<string, Entry>();
+    for (const particle of green) {
+      const assignment: boolean[] = [];
+      for (let row = 0; row < rows && assignment.length < this.numVars; row++) {
+        const base = (row * p + particle) * 4;
+        for (let lane = 0; lane < 4 && assignment.length < this.numVars; lane++) {
+          assignment.push(data[base + lane]! > 127);
+        }
+      }
+
+      const key = assignment.map((value) => (value ? "1" : "0")).join("");
+      const margin = flags[particle * 4 + 1]! / 255;
+      const closeness = flags[particle * 4 + 2]! / 255;
+      const entry = unique.get(key);
+      if (entry) {
+        entry.count++;
+        entry.margin = Math.max(entry.margin, margin);
+        entry.closeness = Math.max(entry.closeness, closeness);
+      } else {
+        unique.set(key, {
+          key,
+          assignment,
+          count: 1,
+          margin,
+          closeness,
+        });
+      }
+    }
+
+    this.solutions = [...unique.values()]
+      .sort((a, b) => b.count - a.count || a.key.localeCompare(b.key))
+      .map(({ assignment, count, margin, closeness }) => ({
+        assignment,
+        count,
+        margin,
+        closeness,
+      }));
+  }
+
   private emitStats(fps: number): void {
+    this.readSolutions();
+
     const views: ViewInfo[] =
       this.params.viewMode === "atlas"
         ? []
@@ -891,6 +1003,8 @@ export class GpuSim {
       numVars: this.numVars,
       clauseCount: this.clauseCount,
       views,
+      solutions: this.solutions,
+      solutionParticles: this.solutionParticles,
     };
     this.callbacks.onStats(stats);
   }
@@ -936,6 +1050,7 @@ export class GpuSim {
       this.displayRT,
       this.clauseDisplayRT,
       this.solutionRT,
+      this.solutionDataRT,
     ];
     for (const target of targets) {
       if (target) deleteTarget(gl, target);
@@ -947,6 +1062,7 @@ export class GpuSim {
     this.displayRT = null;
     this.clauseDisplayRT = null;
     this.solutionRT = null;
+    this.solutionDataRT = null;
     this.initialData = null;
     this.basisData = new Float32Array(0);
     this.basisU = new Float32Array(0);
