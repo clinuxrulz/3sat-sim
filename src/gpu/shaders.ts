@@ -2,6 +2,7 @@ import {
   Fn,
   If,
   Loop,
+  abs,
   bitAnd,
   builtinPosition,
   clamp,
@@ -15,6 +16,7 @@ import {
   ivec2,
   length,
   max,
+  min,
   mix,
   round,
   shiftRight,
@@ -51,6 +53,7 @@ export type ShaderSet = {
   displayFragment: string;
   clauseDisplayFragment: string;
   heatFragment: string;
+  solutionFragment: string;
   particleVertex: string;
   particleFragment: string;
   clauseVertex: string;
@@ -73,6 +76,8 @@ const uClauseVars = uniformRaw("uClauseVars", "sampler2D");
 const uClauseQ = uniformRaw("uClauseQ", "sampler2D");
 const uAnchor = uniformRaw("uAnchor", "sampler2D");
 const uDisplay = uniformRaw("uDisplay", "sampler2D");
+const uSolution = uniformRaw("uSolution", "sampler2D");
+const uSolutionColor = uniformRaw("uSolutionColor", "vec3");
 
 const uDt = uniformRaw("uDt", "float");
 const uDamping = uniformRaw("uDamping", "float");
@@ -218,7 +223,8 @@ function addClauseForce(
 }
 
 function forceFragment(config: SimConfig): string {
-  const { rows, mode, particleCount, clauseCount, sampled } = config;
+  const { rows, mode, particleCount, clauseCount, sampled, numVars } = config;
+  const width = rowWidth(mode);
   const neighbors = sampled ? Math.max(1, Math.min(config.neighborCount, particleCount)) : particleCount;
 
   return compileGlsl.fragment(
@@ -228,13 +234,25 @@ function forceFragment(config: SimConfig): string {
       const row = int(pixel.y);
 
       const positionSq = float(0).toVar();
+      const deviation = float(0).toVar();
       const ownRow = readRow(uPos, particle, row, mode).toVar();
       Loop({ end: rows, name: "r" }, ({ r }) => {
         const p = readRow(uPos, particle, r, mode);
         positionSq.addAssign(dot(p, p));
+        const components = [p.x, p.y, p.z, p.w];
+        for (let lane = 0; lane < width; lane++) {
+          const component = r.mul(width).add(lane);
+          const value = components[lane]!;
+          If(component.lessThan(numVars), () => {
+            deviation.assign(
+              max(deviation, abs(abs(value).sub(1))),
+            );
+          });
+        }
       });
 
       const force = vec4(0, 0, 0, 0).toVar();
+      const solutionScore = float(1).toVar();
 
       // Soft spherical wall in N dimensions.
       const radius = sqrt(positionSq);
@@ -267,6 +285,15 @@ function forceFragment(config: SimConfig): string {
         addClauseForce(force, v0, d0, strength, row, mode);
         addClauseForce(force, v1, d1, strength, row, mode);
         addClauseForce(force, v2, d2, strength, row, mode);
+
+        // Literal truth is -q*p; p = d + q. The clause margin is the best
+        // literal, and the formula margin is the worst clause.
+        const t0 = d0.add(corner.x).mul(corner.x).negate();
+        const t1 = d1.add(corner.y).mul(corner.y).negate();
+        const t2 = d2.add(corner.z).mul(corner.z).negate();
+        solutionScore.assign(
+          min(solutionScore, max(max(t0, t1), t2)),
+        );
       });
 
       // Particle-particle repulsion. Exact all-pairs for small counts, sampled
@@ -307,13 +334,16 @@ function forceFragment(config: SimConfig): string {
 
       const clamped = force.max(uMaxForce.negate()).min(uMaxForce);
       const velocity = readRow(uVel, particle, row, mode);
+      const solutionFreeze = step(0.05, solutionScore).mul(
+        step(deviation, 0.8),
+      );
       const next = clamp(
         velocity
           .add(clamped.mul(uDt))
           .mul(exp(uDamping.mul(uDt).negate())),
         -VELOCITY_LIMIT,
         VELOCITY_LIMIT,
-      );
+      ).mul(float(1).sub(solutionFreeze));
 
       return writeRow(next, mode, true);
     })(),
@@ -510,13 +540,90 @@ function heatFragment(config: SimConfig): string {
   );
 }
 
-function particleVertexSource(useSpeed: boolean): string {
+function solutionFragment(config: SimConfig): string {
+  const { mode, clauseCount, rows, numVars } = config;
+  const width = rowWidth(mode);
+  return compileGlsl.fragment(
+    Fn(() => {
+      const particle = int(fragCoord().x);
+      const score = float(1).toVar();
+
+      // A satisfying sign pattern is necessary but not sufficient: the
+      // particle also has to be sitting near a ±1 corner of the cube rather
+      // than merely inside the satisfying orthant.
+      const deviation = float(0).toVar();
+      Loop({ end: rows, name: "r" }, ({ r }) => {
+        const p = readRow(uPos, particle, r, mode);
+        const components = [p.x, p.y, p.z, p.w];
+        for (let lane = 0; lane < width; lane++) {
+          const component = r.mul(width).add(lane);
+          const value = components[lane]!;
+          If(component.lessThan(numVars), () => {
+            deviation.assign(
+              max(deviation, abs(abs(value).sub(1))),
+            );
+          });
+        }
+      });
+
+      Loop({ end: clauseCount, name: "j" }, ({ j }) => {
+        const vars = textureLoad(uClauseVars, ivec2(j, 0));
+        const corner = textureLoad(uClauseQ, ivec2(j, 0));
+
+        const v0 = int(vars.x);
+        const v1 = int(vars.y);
+        const v2 = int(vars.z);
+
+        const p0 = readScalar(uPos, particle, v0, mode);
+        const p1 = readScalar(uPos, particle, v1, mode);
+        const p2 = readScalar(uPos, particle, v2, mode);
+
+        // A positive literal is true when p > 0; q = -1 there. A negative
+        // literal is true when p < 0; q = +1 there. So truth = -q * p.
+        const t0 = p0.mul(corner.x).negate();
+        const t1 = p1.mul(corner.y).negate();
+        const t2 = p2.mul(corner.z).negate();
+        const margin = max(max(t0, t1), t2);
+
+        score.assign(min(score, margin));
+      });
+
+      // A small positive margin means every clause is satisfied by the
+      // sign-rounded assignment, not merely balanced on a literal. The
+      // deviation term makes "sitting at a solution" mean "near the corner".
+      const nearCorner = step(deviation, 0.8);
+      const closeness = float(1).sub(
+        clamp(deviation.div(0.8), 0, 1),
+      );
+      const flag = step(0.05, score).mul(nearCorner);
+      return vec4(flag, clamp(score, 0, 1), closeness, 1);
+    })(),
+  );
+}
+
+function particleVertexSource(
+  useSpeed: boolean,
+  useSolution: boolean,
+): string {
   return compileGlsl.vertex(
     Fn(() => {
       const id = instanceIndex();
       const display = textureLoad(uDisplay, ivec2(int(id), 0));
       const corner = cornerFromVertex();
-      const size = vec2(uPointSize.mul(2), uPointSize.mul(2));
+      const solution = useSolution
+        ? textureLoad(uSolution, ivec2(int(id), 0))
+        : null;
+      const strength = solution ? step(0.5, solution.x) : float(0);
+      const glow = solution
+        ? mix(0.9, 1.4, solution.z)
+        : float(1);
+      const scale = solution
+        ? mix(1.0, 1.8, strength)
+        : float(1);
+      const size = vec2(
+        uPointSize.mul(2).mul(scale),
+        uPointSize.mul(2).mul(scale),
+      );
       const clip = display.xy
         .mul(2)
         .sub(1)
@@ -524,9 +631,11 @@ function particleVertexSource(useSpeed: boolean): string {
 
       builtinPosition().assign(vec4(clip.x, clip.y, 0, 1));
       vUv.assign(corner.mul(0.5).add(0.5));
+
+      const base = mix(uCool, uWarm, display.w.mul(0.45)).mul(display.z);
       vColor.assign(
-        useSpeed
-          ? mix(uCool, uWarm, display.w.mul(0.45)).mul(display.z)
+        useSolution
+          ? mix(base, uSolutionColor.mul(glow), strength)
           : uAccent.mul(display.z),
       );
     })(),
@@ -559,9 +668,10 @@ export function buildShaders(config: SimConfig): ShaderSet {
       config.mode,
     ),
     heatFragment: heatFragment(config),
-    particleVertex: particleVertexSource(true),
+    solutionFragment: solutionFragment(config),
+    particleVertex: particleVertexSource(true, true),
     particleFragment: particleFragmentSource(false),
-    clauseVertex: particleVertexSource(false),
+    clauseVertex: particleVertexSource(false, false),
     clauseFragment: particleFragmentSource(true),
   };
 }

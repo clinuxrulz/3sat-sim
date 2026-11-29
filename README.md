@@ -3,7 +3,9 @@
 A toy N-dimensional particle simulation where the clauses of a 3-SAT problem
 are repulsion objects. Particles are pushed out of the forbidden corner each
 clause describes, repel each other, and are shown through a large atlas of
-Gray-coded 2-D projections of the N-dimensional state.
+Gray-coded 2-D projections of the N-dimensional state. A particle whose
+sign-rounded assignment satisfies every clause grows, glows green, and freezes
+in place.
 
 The UI is **Solid 2**, the shaders are authored in **RMSL** and compiled to
 GLSL, and the simulation is a WebGL 2 ping-pong fragment-shader pipeline.
@@ -104,6 +106,18 @@ spin. The depth cue maps `residual` to brightness: particles near the slice
 glow, particles in the hidden dimensions fade. Screen coordinates are
 multiplied by `sqrt(N/2)`, so the cloud stays a useful size as `N` grows.
 
+## Green solution particles
+
+A separate solution pass evaluates every clause against each particle's
+sign-rounded assignment. The literal truth is `-q · p`: a positive literal
+(q = -1) is true when p > 0, and a negative literal (q = +1) is true when
+p < 0. The pass takes the minimum clause margin and marks the particle as a
+solution when every clause is satisfied with a small positive margin.
+
+Those particles are frozen (their velocity is zeroed), drawn 1.8× larger, and
+tinted green in every atlas tile and in the single-slice view. If the formula
+is unsatisfiable, none glow.
+
 ## The heat map
 
 The optional heat map is a full-screen fragment-shader pass over each slice. For
@@ -139,6 +153,9 @@ sub-viewports for the atlas.
 - **Views:** one canvas. The atlas draws each tile with `gl.viewport` +
   `gl.scissor`; the single-slice layout uses the whole canvas. The simulation
   runs once per frame; only the projection and draw are repeated per tile.
+- **Solutions:** one extra `P × 1` pass after integration marks particles whose
+  rounded assignment satisfies the whole formula; the particle vertex shader
+  uses that flag for size and green tint.
 
 ### Quality
 
@@ -162,6 +179,8 @@ Approximate comfortable ranges:
   codes, heat map on/off and intensity, clause markers, drift/spin (single
   slice), zoom, particle size, depth cue
 - **Quality:** sampled neighbours and count, force packed16 fallback
+- **Mobile:** the canvas fills the screen and a floating **Controls** button
+  opens the settings drawer; tap a tile to read its Gray code
 
 The frame rate and active backend are shown in the panel. `Force packed16
 fallback` is useful for testing the portable path even when float targets are

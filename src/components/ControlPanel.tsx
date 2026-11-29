@@ -6,6 +6,7 @@ import {
 import type { GpuStats, SimParams } from "../gpu/types";
 
 type Props = {
+  menuOpen: boolean;
   source: string;
   selectedSample: string;
   onSource: (text: string) => void;
@@ -78,7 +79,10 @@ export default function ControlPanel(props: Props) {
   };
 
   return (
-    <aside class="panel">
+    <aside
+      class={`panel ${props.menuOpen ? "is-open" : ""}`}
+      id="controls"
+    >
       <header class="brand">
         <div class="brand-mark">3</div>
         <div>
@@ -172,6 +176,11 @@ export default function ControlPanel(props: Props) {
           onInput={props.onParticleCount}
         />
 
+        <p class="fineprint solution-hint">
+          A particle whose sign-rounded assignment satisfies every clause and
+          sits near a ±1 corner grows, glows green, and freezes.
+        </p>
+
         <div class="row">
           <button class="button" onClick={props.onTogglePause}>
             {props.paused ? "Resume" : "Pause"}
@@ -255,16 +264,19 @@ export default function ControlPanel(props: Props) {
               <option value="16">16 × 16</option>
             </select>
           </label>
-          <Toggle
-            label="Tile codes"
-            checked={props.params.showAtlasCodes}
-            onChange={(value) => props.onParam("showAtlasCodes", value)}
-          />
+          <div class="codes-toggle">
+            <Toggle
+              label="Tile codes"
+              checked={props.params.showAtlasCodes}
+              onChange={(value) => props.onParam("showAtlasCodes", value)}
+            />
+          </div>
           <p class="fineprint">
             Each tile is a 2-D contrast projection. The tile label is its
             binary reflected Gray code; adjacent tiles flip one signed
             variable. 16 × 16 is 256 slices and is heavier than 8 × 8;
-            Re-permute shifts which variables the Gray bits address.
+            Re-permute shifts which variables the Gray bits address. On a
+            phone, tap a tile to read its code.
           </p>
         </Show>
 

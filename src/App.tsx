@@ -33,6 +33,7 @@ export default function App() {
   const [gpuError, setGpuError] = createSignal<string | null>(null);
   const [sliceEpoch, setSliceEpoch] = createSignal(0);
   const [resetEpoch, setResetEpoch] = createSignal(0);
+  const [menuOpen, setMenuOpen] = createSignal(false);
 
   const applyText = (text: string, name: string): boolean => {
     const result = parseCnf(text, name);
@@ -118,8 +119,9 @@ export default function App() {
   };
 
   return (
-    <div class="app">
+    <div class={`app ${menuOpen() ? "menu-open" : ""}`}>
       <ControlPanel
+        menuOpen={menuOpen()}
         source={source()}
         selectedSample={selectedSample()}
         onSource={handleSource}
@@ -151,6 +153,25 @@ export default function App() {
           onStats={setStats}
           onError={setGpuError}
         />
+
+        <div
+          class="menu-backdrop"
+          aria-hidden="true"
+          onClick={() => setMenuOpen(false)}
+        />
+
+        <button
+          class="menu-button"
+          type="button"
+          aria-controls="controls"
+          aria-expanded={menuOpen() ? "true" : "false"}
+          onClick={() => setMenuOpen((open) => !open)}
+        >
+          <span class="menu-icon" aria-hidden="true">
+            {menuOpen() ? "✕" : "☰"}
+          </span>
+          <span>{menuOpen() ? "Close" : "Controls"}</span>
+        </button>
 
         <Show when={gpuError()}>
           <div class="stage-error">

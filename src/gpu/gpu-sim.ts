@@ -50,6 +50,7 @@ type Programs = {
   display: ProgramInfo;
   clauseDisplay: ProgramInfo;
   heat: ProgramInfo;
+  solution: ProgramInfo;
   particle: ProgramInfo;
   clause: ProgramInfo;
 };
@@ -101,6 +102,7 @@ export class GpuSim {
   private velB: RenderTarget | null = null;
   private displayRT: RenderTarget | null = null;
   private clauseDisplayRT: RenderTarget | null = null;
+  private solutionRT: RenderTarget | null = null;
   private clauseVarsTex: WebGLTexture | null = null;
   private clauseQTex: WebGLTexture | null = null;
   private anchorTex: WebGLTexture | null = null;
@@ -225,6 +227,7 @@ export class GpuSim {
   reset(): void {
     if (this.disposed) return;
     this.uploadInitialState();
+    this.clearSolution();
     this.cur = 0;
     this.accumulator = 0;
   }
@@ -410,6 +413,7 @@ export class GpuSim {
         this.shaders.clauseDisplayFragment,
       ),
       heat: compileProgram(gl, vertex, this.shaders.heatFragment),
+      solution: compileProgram(gl, vertex, this.shaders.solutionFragment),
       particle: compileProgram(
         gl,
         this.shaders.particleVertex,
@@ -445,6 +449,13 @@ export class GpuSim {
       Math.max(1, m),
       1,
       "packed16",
+    );
+    this.solutionRT = createTarget(
+      gl,
+      this.particleCount,
+      1,
+      "packed16",
+      new Uint8Array(this.particleCount * 4),
     );
     this.cur = 0;
     this.accumulator = 0;
@@ -569,6 +580,7 @@ export class GpuSim {
         if (steps === 4) this.accumulator = 0;
       }
 
+      this.renderSolution();
       for (let i = 0; i < this.views.length; i++) this.renderView(i);
 
       this.statsTime += dt;
@@ -587,7 +599,13 @@ export class GpuSim {
   };
 
   private simulate(dt: number): void {
-    if (!this.programs || !this.posA || !this.posB || !this.velA || !this.velB) {
+    if (
+      !this.programs ||
+      !this.posA ||
+      !this.posB ||
+      !this.velA ||
+      !this.velB
+    ) {
       return;
     }
     const gl = this.gl;
@@ -644,11 +662,49 @@ export class GpuSim {
     uniform1f(this.gl, program, "uMaxForce", p.maxForce);
   }
 
+  private clearSolution(): void {
+    if (!this.solutionRT) return;
+    const gl = this.gl;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.solutionRT.framebuffer);
+    gl.clearColor(0, 0, 0, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  }
+
+  private renderSolution(): void {
+    if (
+      !this.programs ||
+      !this.solutionRT ||
+      !this.posA ||
+      !this.posB ||
+      !this.clauseVarsTex ||
+      !this.clauseQTex
+    ) {
+      return;
+    }
+    const gl = this.gl;
+    gl.disable(gl.BLEND);
+    gl.disable(gl.SCISSOR_TEST);
+    gl.disable(gl.DEPTH_TEST);
+    gl.bindVertexArray(this.vao);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.solutionRT.framebuffer);
+    gl.viewport(0, 0, this.particleCount, 1);
+    gl.useProgram(this.programs.solution.program);
+    bindTexture(gl, 0, this.posTarget(this.cur).texture);
+    bindTexture(gl, 1, this.clauseVarsTex);
+    bindTexture(gl, 2, this.clauseQTex);
+    uniform1i(gl, this.programs.solution, "uPos", 0);
+    uniform1i(gl, this.programs.solution, "uClauseVars", 1);
+    uniform1i(gl, this.programs.solution, "uClauseQ", 2);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  }
+
   private renderView(index: number): void {
     if (
       !this.programs ||
       !this.displayRT ||
       !this.clauseDisplayRT ||
+      !this.solutionRT ||
       !this.basisTex ||
       !this.posA ||
       !this.posB ||
@@ -741,11 +797,14 @@ export class GpuSim {
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
     gl.useProgram(this.programs.particle.program);
     bindTexture(gl, 0, this.displayRT.texture);
+    bindTexture(gl, 1, this.solutionRT.texture);
     uniform1i(gl, this.programs.particle, "uDisplay", 0);
+    uniform1i(gl, this.programs.particle, "uSolution", 1);
     uniform2f(gl, this.programs.particle, "uViewport", box.w, box.h);
     uniform1f(gl, this.programs.particle, "uPointSize", pointSize);
     uniform3f(gl, this.programs.particle, "uCool", 0.22, 0.82, 1.0);
     uniform3f(gl, this.programs.particle, "uWarm", 1.0, 0.48, 0.16);
+    uniform3f(gl, this.programs.particle, "uSolutionColor", 0.18, 1.0, 0.42);
     gl.drawArraysInstanced(
       gl.TRIANGLE_STRIP,
       0,
@@ -876,6 +935,7 @@ export class GpuSim {
       this.velB,
       this.displayRT,
       this.clauseDisplayRT,
+      this.solutionRT,
     ];
     for (const target of targets) {
       if (target) deleteTarget(gl, target);
@@ -886,6 +946,7 @@ export class GpuSim {
     this.velB = null;
     this.displayRT = null;
     this.clauseDisplayRT = null;
+    this.solutionRT = null;
     this.initialData = null;
     this.basisData = new Float32Array(0);
     this.basisU = new Float32Array(0);

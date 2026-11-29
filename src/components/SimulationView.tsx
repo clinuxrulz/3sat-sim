@@ -34,6 +34,7 @@ export default function SimulationView(props: Props) {
 
   const [viewInfo, setViewInfo] = createSignal<ViewInfo[]>([]);
   const [ready, setReady] = createSignal(false);
+  const [readout, setReadout] = createSignal("");
 
   onSettled(() => {
     if (!canvas) return;
@@ -121,9 +122,28 @@ export default function SimulationView(props: Props) {
   const singleInfo = () => viewInfo()[0];
   const atlas = () => props.params.viewMode === "atlas";
 
+  const readTile = (event: PointerEvent) => {
+    if (!atlas() || !canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    const x = (event.clientX - rect.left) / Math.max(1, rect.width);
+    const y = (event.clientY - rect.top) / Math.max(1, rect.height);
+    if (x < 0 || x >= 1 || y < 0 || y >= 1) return;
+    const grid = Math.max(2, Math.round(props.params.atlasSize));
+    const col = Math.min(grid - 1, Math.max(0, Math.floor(x * grid)));
+    const row = Math.min(grid - 1, Math.max(0, Math.floor(y * grid)));
+    const index = row * grid + col;
+    setReadout(
+      `tile ${String(index).padStart(3, "0")} · code ${atlasCode(index, grid)}`,
+    );
+  };
+
   return (
     <div class="quad">
-      <canvas class="quad-canvas" ref={(element) => (canvas = element)} />
+      <canvas
+        class="quad-canvas"
+        ref={(element) => (canvas = element)}
+        onPointerDown={readTile}
+      />
 
       <Show when={atlas()}>
         <div
@@ -150,6 +170,10 @@ export default function SimulationView(props: Props) {
             {variableList(singleInfo()?.vTop)}
           </span>
         </div>
+      </Show>
+
+      <Show when={atlas() && readout()}>
+        <div class="atlas-readout">{readout()}</div>
       </Show>
 
       <div class="quad-foot">
