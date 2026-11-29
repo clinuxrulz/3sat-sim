@@ -21,6 +21,9 @@ importers:
       '@solidjs/vite-plugin':
         specifier: ^3.0.1
         version: 3.0.1(@solidjs/web@2.0.4(solid-js@2.0.4))(solid-js@2.0.4)(vite@8.4.0(esbuild@0.28.2))
+      '@webgpu/types':
+        specifier: ^0.1.74
+        version: 0.1.74
       typescript:
         specifier: ^5.9.0
         version: 5.9.3

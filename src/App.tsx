@@ -141,6 +141,9 @@ export default function App() {
         onTogglePause={() => setPaused((value) => !value)}
         onReset={() => setResetEpoch((value) => value + 1)}
         onNewSlices={() => setSliceEpoch((value) => value + 1)}
+        webgpuAvailable={
+          typeof navigator !== "undefined" && "gpu" in navigator
+        }
       />
 
       <main class="stage">
@@ -153,6 +156,13 @@ export default function App() {
           resetEpoch={resetEpoch()}
           onStats={setStats}
           onError={setGpuError}
+          onPhysicsBackend={(backend) =>
+            setParams((current) =>
+              current.physicsBackend === backend
+                ? current
+                : { ...current, physicsBackend: backend },
+            )
+          }
         />
 
         <SolutionsPanel solutions={stats()?.solutions ?? []} />

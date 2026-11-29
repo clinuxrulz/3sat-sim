@@ -25,6 +25,7 @@ type Props = {
   onTogglePause: () => void;
   onReset: () => void;
   onNewSlices: () => void;
+  webgpuAvailable: boolean;
 };
 
 function Range(props: {
@@ -162,7 +163,7 @@ export default function ControlPanel(props: Props) {
         <div class="section-head">
           <h2>Simulation</h2>
           <span class="badge">
-            {props.stats?.backend ?? "starting GPU…"}
+            {props.stats?.physics ?? "starting physics…"}
           </span>
         </div>
 
@@ -175,6 +176,34 @@ export default function ControlPanel(props: Props) {
           digits={0}
           onInput={props.onParticleCount}
         />
+
+        <label class="select-row">
+          <span>Physics target</span>
+          <select
+            class="select compact"
+            value={props.params.physicsBackend}
+            onChange={(event) =>
+              props.onParam(
+                "physicsBackend",
+                event.currentTarget.value as SimParams["physicsBackend"],
+              )
+            }
+          >
+            <option value="glsl">GLSL fragment</option>
+            <option value="wasm">WASM grid</option>
+            <option value="webgpu" disabled={!props.webgpuAvailable}>
+              {props.webgpuAvailable
+                ? "WebGPU (experimental)"
+                : "WebGPU (unavailable)"}
+            </option>
+          </select>
+        </label>
+
+        <p class="fineprint">
+          All three run the same force and position graph. Changing the target
+          rebuilds and resets the particle state. GLSL is the default; compare
+          FPS with WASM on the same problem and particle count.
+        </p>
 
         <p class="fineprint solution-hint">
           A particle whose sign-rounded assignment satisfies every clause and
@@ -358,7 +387,7 @@ export default function ControlPanel(props: Props) {
         <div class="section-head">
           <h2>Quality</h2>
           <span class="badge">
-            {props.cnf.numVars}v · {props.particleCount}p
+            {props.stats?.backend ?? "GPU"} · {props.particleCount}p
           </span>
         </div>
 

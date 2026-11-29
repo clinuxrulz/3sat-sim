@@ -9,7 +9,12 @@ import {
 import { atlasCode } from "../atlas";
 import type { Cnf } from "../cnf";
 import { GpuSim } from "../gpu/gpu-sim";
-import type { GpuStats, SimParams, ViewInfo } from "../gpu/types";
+import type {
+  GpuStats,
+  PhysicsBackend,
+  SimParams,
+  ViewInfo,
+} from "../gpu/types";
 
 type Props = {
   cnf: Cnf;
@@ -20,6 +25,7 @@ type Props = {
   resetEpoch: number;
   onStats: (stats: GpuStats) => void;
   onError: (message: string) => void;
+  onPhysicsBackend: (backend: PhysicsBackend) => void;
 };
 
 function variableList(values: number[] | undefined): string {
@@ -46,6 +52,7 @@ export default function SimulationView(props: Props) {
           props.onStats(stats);
         },
         onError: (message) => props.onError(message),
+        onPhysicsBackend: (backend) => props.onPhysicsBackend(backend),
       });
       sim.setPaused(props.paused);
       setReady(true);

@@ -223,13 +223,17 @@ function addClauseForce(
   });
 }
 
-function forceFragment(config: SimConfig): string {
+/**
+ * The force / velocity pass as a reusable RMSL program. `buildShaders` compiles
+ * it for WebGL; the CPU and WebGPU physics paths compile the same graph for
+ * their own targets.
+ */
+export function forceNode(config: SimConfig): N {
   const { rows, mode, particleCount, clauseCount, sampled, numVars } = config;
   const width = rowWidth(mode);
   const neighbors = sampled ? Math.max(1, Math.min(config.neighborCount, particleCount)) : particleCount;
 
-  return compileGlsl.fragment(
-    Fn(() => {
+  return Fn(() => {
       const pixel = fragCoord();
       const particle = int(pixel.x);
       const row = int(pixel.y);
@@ -347,29 +351,34 @@ function forceFragment(config: SimConfig): string {
       ).mul(float(1).sub(solutionFreeze));
 
       return writeRow(next, mode, true);
-    })(),
-  );
+    })();
+}
+
+function forceFragment(config: SimConfig): string {
+  return compileGlsl.fragment(forceNode(config));
+}
+
+export function positionNode(config: SimConfig): N {
+  const { mode } = config;
+  return Fn(() => {
+    const pixel = fragCoord();
+    const particle = int(pixel.x);
+    const row = int(pixel.y);
+
+    const position = readRow(uPos, particle, row, mode);
+    const velocity = readRow(uVel, particle, row, mode);
+    const next = clamp(
+      position.add(velocity.mul(uDt)),
+      -POSITION_LIMIT,
+      POSITION_LIMIT,
+    );
+
+    return writeRow(next, mode, false);
+  })();
 }
 
 function positionFragment(config: SimConfig): string {
-  const { mode } = config;
-  return compileGlsl.fragment(
-    Fn(() => {
-      const pixel = fragCoord();
-      const particle = int(pixel.x);
-      const row = int(pixel.y);
-
-      const position = readRow(uPos, particle, row, mode);
-      const velocity = readRow(uVel, particle, row, mode);
-      const next = clamp(
-        position.add(velocity.mul(uDt)),
-        -POSITION_LIMIT,
-        POSITION_LIMIT,
-      );
-
-      return writeRow(next, mode, false);
-    })(),
-  );
+  return compileGlsl.fragment(positionNode(config));
 }
 
 function displayFragmentWithRows(rows: number, mode: StorageMode): string {

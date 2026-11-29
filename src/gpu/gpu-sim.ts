@@ -18,13 +18,17 @@ import {
   updateFloatDataTexture,
   updateTarget,
 } from "./gl";
+import { compileWasmGrid } from "@random-mesh/rmsl/wasm";
 import {
   buildShaders,
+  forceNode,
+  positionNode,
   POSITION_LIMIT,
   VELOCITY_LIMIT,
   type ShaderSet,
   type SimConfig,
 } from "./shaders";
+import { WebGpuPhysics } from "./physics-webgpu";
 import type {
   GpuCallbacks,
   GpuStats,
@@ -67,6 +71,23 @@ type InitialData = {
   vel: Float32Array | Uint8Array;
 };
 
+type CpuTexture = {
+  data: ArrayLike<number>;
+  width: number;
+  height: number;
+  channels: 4;
+};
+
+type CpuGridFn = (
+  ctx: {
+    uniforms: Record<string, number>;
+    textures: Record<string, CpuTexture>;
+  },
+  width: number,
+  height: number,
+  out?: Float32Array,
+) => Float32Array;
+
 function clampInt(value: number, low: number, high: number): number {
   return Math.max(low, Math.min(high, Math.round(value)));
 }
@@ -97,6 +118,7 @@ export class GpuSim {
 
   private mode: StorageMode = "packed16";
   private rows = 1;
+  private cpuRows = 1;
   private numVars = 0;
   private clauseCount = 0;
   private config: SimConfig | null = null;
@@ -131,6 +153,17 @@ export class GpuSim {
   private solutionRows = 1;
   private solutions: SolutionInfo[] = [];
   private solutionParticles = 0;
+
+  private cpuPos: Float32Array<ArrayBuffer> = new Float32Array(0);
+  private cpuVel: Float32Array<ArrayBuffer> = new Float32Array(0);
+  private cpuPosOut: Float32Array<ArrayBuffer> = new Float32Array(0);
+  private cpuVelOut: Float32Array<ArrayBuffer> = new Float32Array(0);
+  private wasmForce: CpuGridFn | null = null;
+  private wasmPosition: CpuGridFn | null = null;
+  private webgpuPhysics: WebGpuPhysics | null = null;
+  private webgpuBusy = false;
+  private webgpuGeneration = 0;
+  private physicsLabel = "GPU · GLSL fragment";
 
   private paused = false;
   private disposed = false;
@@ -207,6 +240,7 @@ export class GpuSim {
     if (this.disposed) return;
     const previous = this.params;
     const needsRebuild =
+      next.physicsBackend !== previous.physicsBackend ||
       next.sampled !== previous.sampled ||
       next.neighborCount !== previous.neighborCount ||
       next.forcePacked !== previous.forcePacked;
@@ -237,7 +271,22 @@ export class GpuSim {
 
   reset(): void {
     if (this.disposed) return;
-    this.uploadInitialState();
+
+    const cpuBackend =
+      this.params.physicsBackend === "wasm" ||
+      this.params.physicsBackend === "webgpu";
+    if (cpuBackend) {
+      const state = this.makeInitialFloatState();
+      this.cpuPos = state.pos;
+      this.cpuVel = state.vel;
+      this.cpuPosOut = new Float32Array(state.pos.length);
+      this.cpuVelOut = new Float32Array(state.vel.length);
+      this.webgpuPhysics?.reset(state);
+      this.uploadFloatState(state);
+    } else {
+      this.uploadInitialState();
+    }
+
     this.clearSolution();
     this.solutions = [];
     this.solutionParticles = 0;
@@ -378,7 +427,8 @@ export class GpuSim {
     this.numVars = n;
     this.clauseCount = m;
     this.rows = mode === "float32" ? Math.ceil(n / 4) : Math.ceil(n / 2);
-    this.solutionRows = Math.max(1, Math.ceil(n / 4));
+    this.cpuRows = Math.max(1, Math.ceil(n / 4));
+    this.solutionRows = this.cpuRows;
     this.solutions = [];
     this.solutionParticles = 0;
 
@@ -447,7 +497,12 @@ export class GpuSim {
       ),
     };
 
-    this.initialData = this.makeInitialData();
+    const initialState = this.makeInitialFloatState();
+    this.cpuPos = initialState.pos;
+    this.cpuVel = initialState.vel;
+    this.cpuPosOut = new Float32Array(initialState.pos.length);
+    this.cpuVelOut = new Float32Array(initialState.vel.length);
+    this.initialData = this.packInitialState(initialState);
     this.posA = createTarget(
       gl,
       this.particleCount,
@@ -486,6 +541,7 @@ export class GpuSim {
     );
     this.cur = 0;
     this.accumulator = 0;
+    this.setupPhysicsBackend();
   }
 
   private buildClauseData(): void {
@@ -513,17 +569,15 @@ export class GpuSim {
     }
   }
 
-  private makeInitialData(): InitialData {
+  private makeInitialFloatState(): {
+    pos: Float32Array<ArrayBuffer>;
+    vel: Float32Array<ArrayBuffer>;
+  } {
     const p = this.particleCount;
-    const rows = this.rows;
+    const rows = this.cpuRows;
     const n = this.numVars;
-    const float = this.mode === "float32";
-    const pos = float
-      ? new Float32Array(p * rows * 4)
-      : new Uint8Array(p * rows * 4);
-    const vel = float
-      ? new Float32Array(p * rows * 4)
-      : new Uint8Array(p * rows * 4);
+    const pos = new Float32Array(p * rows * 4);
+    const vel = new Float32Array(p * rows * 4);
 
     for (let i = 0; i < p; i++) {
       for (let k = 0; k < n; k++) {
@@ -535,34 +589,64 @@ export class GpuSim {
           -2,
           Math.min(2, gaussian() * 0.04),
         );
-
-        if (float) {
-          const index =
-            (i * rows + Math.floor(k / 4)) * 4 + (k % 4);
-          pos[index] = position;
-          vel[index] = velocity;
-        } else {
-          const index =
-            (i * rows + Math.floor(k / 2)) * 4 + (k % 2) * 2;
-          const [ph, pl] = pack16JS(
-            position,
-            -POSITION_LIMIT,
-            POSITION_LIMIT,
-          );
-          const [vh, vl] = pack16JS(
-            velocity,
-            -VELOCITY_LIMIT,
-            VELOCITY_LIMIT,
-          );
-          pos[index] = ph;
-          pos[index + 1] = pl;
-          vel[index] = vh;
-          vel[index + 1] = vl;
-        }
+        const index =
+          (i * rows + Math.floor(k / 4)) * 4 + (k % 4);
+        pos[index] = position;
+        vel[index] = velocity;
       }
     }
 
     return { pos, vel };
+  }
+
+  private packInitialState(state: {
+    pos: Float32Array<ArrayBuffer>;
+    vel: Float32Array<ArrayBuffer>;
+  }): InitialData {
+    if (this.mode === "float32") return state;
+
+    const p = this.particleCount;
+    const rows = this.rows;
+    const cpuRows = this.cpuRows;
+    const n = this.numVars;
+    const pos = new Uint8Array(p * rows * 4);
+    const vel = new Uint8Array(p * rows * 4);
+
+    for (let i = 0; i < p; i++) {
+      for (let k = 0; k < n; k++) {
+        const source =
+          (i * cpuRows + Math.floor(k / 4)) * 4 + (k % 4);
+        const index =
+          (i * rows + Math.floor(k / 2)) * 4 + (k % 2) * 2;
+        const [ph, pl] = pack16JS(
+          state.pos[source]!,
+          -POSITION_LIMIT,
+          POSITION_LIMIT,
+        );
+        const [vh, vl] = pack16JS(
+          state.vel[source]!,
+          -VELOCITY_LIMIT,
+          VELOCITY_LIMIT,
+        );
+        pos[index] = ph;
+        pos[index + 1] = pl;
+        vel[index] = vh;
+        vel[index + 1] = vl;
+      }
+    }
+
+    return { pos, vel };
+  }
+
+  private uploadFloatState(state: {
+    pos: Float32Array<ArrayBuffer>;
+    vel: Float32Array<ArrayBuffer>;
+  }): void {
+    if (!this.posA || !this.velA) return;
+    const packed = this.packInitialState(state);
+    updateTarget(this.gl, this.posA, this.mode, packed.pos);
+    updateTarget(this.gl, this.velA, this.mode, packed.vel);
+    this.cur = 0;
   }
 
   private uploadInitialState(): void {
@@ -581,6 +665,80 @@ export class GpuSim {
     );
   }
 
+  private fallbackToGlsl(label = "GPU · GLSL fragment (fallback)"): void {
+    this.params = { ...this.params, physicsBackend: "glsl" };
+    this.physicsLabel = label;
+    this.callbacks.onPhysicsBackend?.("glsl");
+  }
+
+  private setupPhysicsBackend(): void {
+    this.wasmForce = null;
+    this.wasmPosition = null;
+    this.physicsLabel = "GPU · GLSL fragment";
+
+    if (this.params.physicsBackend === "wasm") {
+      if (!this.config) return;
+      try {
+        const cpuConfig: SimConfig = {
+          ...this.config,
+          mode: "float32",
+          rows: this.cpuRows,
+        };
+        this.wasmForce = compileWasmGrid(
+          () => forceNode(cpuConfig),
+          { name: "force", params: [], float: "f32" },
+        ) as CpuGridFn;
+        this.wasmPosition = compileWasmGrid(
+          () => positionNode(cpuConfig),
+          { name: "position", params: [], float: "f32" },
+        ) as CpuGridFn;
+        this.physicsLabel = "CPU · WASM grid";
+      } catch (error) {
+        this.callbacks.onError(
+          `Could not compile the WASM physics target: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+        this.fallbackToGlsl();
+      }
+      return;
+    }
+
+    if (this.params.physicsBackend === "webgpu") {
+      this.physicsLabel = "GPU · WebGPU starting…";
+      void this.startWebGpuPhysics();
+    }
+  }
+
+  private async startWebGpuPhysics(): Promise<void> {
+    const config = this.config;
+    if (!config) return;
+    const generation = ++this.webgpuGeneration;
+    try {
+      const physics = await WebGpuPhysics.create(
+        { ...config, mode: "float32", rows: this.cpuRows },
+        this.clauseVarsData,
+        this.clauseQData,
+        { pos: this.cpuPos.slice(), vel: this.cpuVel.slice() },
+      );
+      if (this.disposed || generation !== this.webgpuGeneration) {
+        physics.dispose();
+        return;
+      }
+      this.webgpuPhysics?.dispose();
+      this.webgpuPhysics = physics;
+      this.physicsLabel = "GPU · WebGPU physics";
+    } catch (error) {
+      if (this.disposed || generation !== this.webgpuGeneration) return;
+      this.callbacks.onError(
+        `WebGPU physics is unavailable: ${
+          error instanceof Error ? error.message : String(error)
+        } Falling back to GLSL.`,
+      );
+      this.fallbackToGlsl();
+    }
+  }
+
   private frame = (time: number): void => {
     if (this.disposed || this.failed) return;
     const dt = this.lastTime
@@ -596,15 +754,28 @@ export class GpuSim {
       }
 
       if (!this.paused) {
-        this.accumulator += dt;
-        const step = 1 / 120;
-        let steps = 0;
-        while (this.accumulator >= step && steps < 4) {
-          this.simulate(step);
-          this.accumulator -= step;
-          steps++;
+        if (
+          this.params.physicsBackend === "webgpu" &&
+          this.webgpuPhysics
+        ) {
+          this.stepWebGpuPhysics(dt);
+        } else {
+          this.accumulator += dt;
+          const step = 1 / 120;
+          let steps = 0;
+          while (this.accumulator >= step && steps < 4) {
+            this.simulate(step);
+            this.accumulator -= step;
+            steps++;
+          }
+          if (steps === 4) this.accumulator = 0;
+          if (steps > 0 && this.params.physicsBackend === "wasm") {
+            this.uploadFloatState({
+              pos: this.cpuPos,
+              vel: this.cpuVel,
+            });
+          }
         }
-        if (steps === 4) this.accumulator = 0;
       }
 
       this.renderSolution();
@@ -625,7 +796,135 @@ export class GpuSim {
     this.raf = requestAnimationFrame(this.frame);
   };
 
+  private stepWebGpuPhysics(dt: number): void {
+    if (this.webgpuBusy || !this.webgpuPhysics) return;
+    const physics = this.webgpuPhysics;
+    this.webgpuBusy = true;
+    const steps = Math.max(1, Math.min(4, Math.round(dt / (1 / 120)) || 1));
+    physics
+      .advance(dt, steps, this.params)
+      .then((state) => {
+        if (this.disposed || this.webgpuPhysics !== physics) return;
+        this.cpuPos = state.pos;
+        this.cpuVel = state.vel;
+        this.uploadFloatState(state);
+      })
+      .catch((error: unknown) => {
+        if (this.disposed || this.webgpuPhysics !== physics) return;
+        this.callbacks.onError(
+          `WebGPU physics failed: ${
+            error instanceof Error ? error.message : String(error)
+          } Falling back to GLSL.`,
+        );
+        this.fallbackToGlsl();
+        physics.dispose();
+        this.webgpuPhysics = null;
+      })
+      .finally(() => {
+        this.webgpuBusy = false;
+      });
+  }
+
+  private simulateWasm(dt: number): void {
+    const force = this.wasmForce;
+    const position = this.wasmPosition;
+    if (!force || !position) return;
+
+    const p = this.particleCount;
+    const rows = this.cpuRows;
+    const m = Math.max(1, this.clauseCount);
+    const posTexture: CpuTexture = {
+      data: this.cpuPos,
+      width: p,
+      height: rows,
+      channels: 4,
+    };
+    const velTexture: CpuTexture = {
+      data: this.cpuVel,
+      width: p,
+      height: rows,
+      channels: 4,
+    };
+    const clauseVarsTexture: CpuTexture = {
+      data: this.clauseVarsData,
+      width: m,
+      height: 1,
+      channels: 4,
+    };
+    const clauseQTexture: CpuTexture = {
+      data: this.clauseQData,
+      width: m,
+      height: 1,
+      channels: 4,
+    };
+
+    const params = this.params;
+    try {
+      force(
+        {
+          uniforms: {
+            uDt: dt,
+            uDamping: params.damping,
+            uClauseStrength: params.clauseStrength,
+            uParticleStrength: params.particleStrength,
+            uWallStrength: params.wallStrength,
+            uWallRadius: params.wallRadius,
+            uClauseEps: params.clauseEps,
+            uParticleEps: params.particleEps,
+            uMaxForce: params.maxForce,
+          },
+          textures: {
+            uPos: posTexture,
+            uVel: velTexture,
+            uClauseVars: clauseVarsTexture,
+            uClauseQ: clauseQTexture,
+          },
+        },
+        p,
+        rows,
+        this.cpuVelOut,
+      );
+
+      position(
+        {
+          uniforms: { uDt: dt },
+          textures: {
+            uPos: posTexture,
+            uVel: {
+              ...velTexture,
+              data: this.cpuVelOut,
+            },
+          },
+        },
+        p,
+        rows,
+        this.cpuPosOut,
+      );
+    } catch (error) {
+      this.callbacks.onError(
+        `WASM physics failed: ${
+          error instanceof Error ? error.message : String(error)
+        } Falling back to GLSL.`,
+      );
+      this.fallbackToGlsl();
+      this.wasmForce = null;
+      this.wasmPosition = null;
+      return;
+    }
+
+    const pos = this.cpuPos;
+    this.cpuPos = this.cpuPosOut;
+    this.cpuPosOut = pos;
+    const vel = this.cpuVel;
+    this.cpuVel = this.cpuVelOut;
+    this.cpuVelOut = vel;
+  }
+
   private simulate(dt: number): void {
+    if (this.params.physicsBackend === "wasm") {
+      this.simulateWasm(dt);
+      return;
+    }
     if (
       !this.programs ||
       !this.posA ||
@@ -999,6 +1298,7 @@ export class GpuSim {
     const stats: GpuStats = {
       fps: Math.round(fps),
       backend: this.mode === "float32" ? "GPU · float32" : "GPU · packed16",
+      physics: this.physicsLabel,
       particleCount: this.particleCount,
       numVars: this.numVars,
       clauseCount: this.clauseCount,
@@ -1024,6 +1324,13 @@ export class GpuSim {
 
   private disposeResources(): void {
     const gl = this.gl;
+    this.webgpuGeneration++;
+    this.webgpuPhysics?.dispose();
+    this.webgpuPhysics = null;
+    this.webgpuBusy = false;
+    this.wasmForce = null;
+    this.wasmPosition = null;
+
     if (this.programs) {
       for (const program of Object.values(this.programs)) {
         gl.deleteProgram(program.program);

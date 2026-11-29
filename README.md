@@ -4,12 +4,12 @@ A toy N-dimensional particle simulation where the clauses of a 3-SAT problem
 are repulsion objects. Particles are pushed out of the forbidden corner each
 clause describes, repel each other, and are shown through a drifting 2-D slice
 (or an optional atlas of Gray-coded projections) of the N-dimensional state. A
-particle whose
-sign-rounded assignment satisfies every clause grows, glows green, and freezes
-in place.
+particle whose sign-rounded assignment satisfies every clause grows, glows
+green, and freezes in place.
 
-The UI is **Solid 2**, the shaders are authored in **RMSL** and compiled to
-GLSL, and the simulation is a WebGL 2 ping-pong fragment-shader pipeline.
+The UI is **Solid 2**, the shaders are authored in **RMSL**, and rendering uses
+a WebGL 2 ping-pong fragment-shader pipeline. The physics graph itself can be
+compiled to GLSL, WASM, or WGSL from the same source.
 
 ## Run it
 
@@ -161,6 +161,30 @@ That is the actual clause repulsion field restricted to the current 2-D slice,
 not a projection of a precomputed blob. The result is colour-mapped from dark
 blue to hot orange and composited under the particles.
 
+## Physics targets
+
+The force and position passes share one RMSL graph and can be compiled for
+three targets, selectable under **Physics target**:
+
+- **GLSL fragment** (default) — the velocity/force and position passes run as
+  WebGL 2 fragment shaders, ping-ponging RGBA32F state textures.
+- **WASM grid** — `compileWasmGrid` compiles the same two graphs to WebAssembly
+  and evaluates them over the whole particle grid on the CPU. The resulting
+  positions and velocities are uploaded to the WebGL renderer each frame.
+- **WebGPU** — `compileWgsl.fragment` compiles the same graphs to WGSL, which
+  run as two `rgba32float` render passes. The result is copied back to the host
+  and uploaded to the WebGL renderer. This target requires `navigator.gpu` and
+  is experimental; the readback is intentional so the renderer can stay the
+  same, but it is not a fully GPU-resident pipeline.
+
+GLSL is the default target. Switching targets rebuilds the simulation and
+resets the particle state, so compare them on the same problem and particle
+count. WASM is usually much slower with exact all-pairs forces because every
+neighbour lookup is a CPU texture fetch; turn on **Sampled neighbours** for a
+fairer large-`P` test. WebGPU is disabled in the selector when the browser has
+no WebGPU support, and any target that fails to initialise falls back to GLSL
+and updates the selector.
+
 ## GPU pipeline
 
 The scene is rendered with a small custom WebGL 2 harness; all shaders are
@@ -203,8 +227,9 @@ Approximate comfortable ranges:
 ## Controls
 
 - **Problem:** sample dropdown, textarea, upload/drop, Apply
-- **Simulation:** particle count, pause, reset, new/re-permute slices, clause
-  force, particle force, damping, wall radius
+- **Simulation:** particle count, physics target (GLSL / WASM / WebGPU), pause,
+  reset, new/re-permute slices, clause force, particle force, damping, wall
+  radius
 - **Slice view:** layout (Gray atlas / single slice), atlas grid and tile
   codes, heat map on/off and intensity, clause markers, drift/spin (single
   slice), zoom, particle size, depth cue
@@ -215,9 +240,9 @@ Approximate comfortable ranges:
   opens the settings drawer; tap a tile to read its Gray code. The Solutions
   panel starts collapsed and expands upward above the safe-area inset.
 
-The frame rate and active backend are shown in the panel. `Force packed16
-fallback` is useful for testing the portable path even when float targets are
-available.
+The frame rate, state storage backend, and active physics target are shown in
+the panel. `Force packed16 fallback` is useful for testing the portable path
+even when float targets are available.
 
 ## Files
 
@@ -229,6 +254,7 @@ src/
   gpu/gl.ts                WebGL helpers: programs, targets, textures
   gpu/shaders.ts           RMSL shader graphs for all passes
   gpu/gpu-sim.ts           ping-pong simulation, atlas views, stats
+  gpu/physics-webgpu.ts    WGSL physics passes and readback for WebGPU
   gpu/types.ts             params and stats types
   components/SimulationView.tsx  canvas, atlas codes, single label, lifecycle
   components/ControlPanel.tsx    the control surface

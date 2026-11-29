@@ -1,4 +1,7 @@
+export type PhysicsBackend = "glsl" | "wasm" | "webgpu";
+
 export type SimParams = {
+  physicsBackend: PhysicsBackend;
   viewMode: "single" | "atlas";
   atlasSize: number;
   showAtlasCodes: boolean;
@@ -25,6 +28,7 @@ export type SimParams = {
 };
 
 export const DEFAULT_PARAMS: SimParams = {
+  physicsBackend: "glsl",
   viewMode: "single",
   atlasSize: 8,
   showAtlasCodes: true,
@@ -71,6 +75,7 @@ export type SolutionInfo = {
 export type GpuStats = {
   fps: number;
   backend: string;
+  physics: string;
   particleCount: number;
   numVars: number;
   clauseCount: number;
@@ -82,4 +87,6 @@ export type GpuStats = {
 export type GpuCallbacks = {
   onStats: (stats: GpuStats) => void;
   onError: (message: string) => void;
+  /** Tells the UI when a target was changed internally, e.g. a GLSL fallback. */
+  onPhysicsBackend?: (backend: PhysicsBackend) => void;
 };
