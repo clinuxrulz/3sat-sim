@@ -50,10 +50,16 @@ find a CNF file:
 - **Hard 24×102** — two satisfying assignments
 - **Hard 28×119** — a single satisfying assignment
 - **Hard 32×160** — a denser single-solution instance
+- **Extreme 96×600** — a unique satisfying assignment at the simulator's
+  variable and clause limits
 
 The hard samples are near or above the 3-SAT satisfiability threshold, so the
 particles usually need a while to find a green corner (and the 32-variable
-problem is noticeably heavier on the GPU).
+problem is noticeably heavier on the GPU). The 96-variable instance is
+deliberately beyond the easy regime: it is satisfiable, but the particle field
+is very unlikely to find its isolated corner in a reasonable amount of time,
+and it will run at a low frame rate because every particle row evaluates all
+600 clauses.
 
 You can also paste DIMACS CNF into the textarea, drop a `.cnf` file on it, or
 use the **Upload .cnf** button. The header is optional; clauses may span lines.
