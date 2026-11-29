@@ -1,0 +1,197 @@
+# 3-SAT Particle Field
+
+A toy N-dimensional particle simulation where the clauses of a 3-SAT problem
+are repulsion objects. Particles are pushed out of the forbidden corner each
+clause describes, repel each other, and are shown through a large atlas of
+Gray-coded 2-D projections of the N-dimensional state.
+
+The UI is **Solid 2**, the shaders are authored in **RMSL** and compiled to
+GLSL, and the simulation is a WebGL 2 ping-pong fragment-shader pipeline.
+
+## Run it
+
+This project uses **pnpm** (a `pnpm-lock.yaml` and `pnpm-workspace.yaml` are
+included). The `packageManager` field pins pnpm 11.
+
+```bash
+pnpm install
+pnpm dev
+```
+
+Then open the printed local URL. Build a production bundle with:
+
+```bash
+pnpm build
+```
+
+## Example problems
+
+The problem dropdown includes several built-in instances, so you do not need to
+find a CNF file:
+
+- **Tiny** — 3 variables, 2 clauses
+- **Unsat** — all eight clauses over 3 variables
+- **Planted 8×16**, **Random 10×24**, **Planted 12×30**, **Planted 16×40**
+
+You can also paste DIMACS CNF into the textarea, drop a `.cnf` file on it, or
+use the **Upload .cnf** button. The header is optional; clauses may span lines.
+
+## What is being simulated
+
+For a clause such as `(x3 ∨ ¬x5 ∨ x7)`, the falsifying assignment is the corner
+where every literal is false. In ±1 coordinates:
+
+- a positive literal `x` is false at `-1`
+- a negative literal `¬x` is false at `+1`
+
+So the clause contributes a forbidden corner `q` on its three variables. The
+other `N-3` variables are free: a clause forbids a 3-coordinate **subcube**, not
+a single full assignment. The shader uses the nearest point in that subcube,
+which reduces to the intuitive 3-D repulsion point when only three variables
+exist.
+
+For each particle `p`, the clause force is applied only on the clause's three
+variables:
+
+```
+d_k = p[a_k] - q_k
+r²  = d_0² + d_1² + d_2²
+F[a_k] += k_c · d_k / (r² + ε_c²)²
+```
+
+This is the "inverted distance squared, squared" force with softening.
+
+Particles also repel each other with a softened inverse-square force:
+
+```
+F_i += k_p · (p_i - p_j) / (|p_i - p_j|² + ε_p²)
+```
+
+A soft spherical wall at radius `R`, damping, force caps, and a fixed 1/120 s
+substep keep the system bounded and stable.
+
+## The Gray slice atlas
+
+The simulation state is an `N`-component position per particle. A view is an
+orthonormal pair `(u, v) ∈ R^N`:
+
+```
+screen x = p · u
+screen y = p · v
+residual = sqrt(|p|² - (p·u)² - (p·v)²)
+```
+
+The default view is an **8 × 8 atlas** of 64 different 2-D contrast projections
+of the same simulation; **16 × 16** gives the full 256-tile version. This is
+not Huffman coding — it is a **binary reflected Gray code**
+(`g = i ^ (i >> 1)`). Each tile's index gives a Gray-code bit pattern; the bits
+set a sign for each variable, and the tile's `u` direction is that signed
+diagonal. The next tile flips exactly one bit, so adjacent tiles differ by one
+signed variable. The tile labels at the top-left of each cell are those Gray
+codes.
+
+The atlas is a contact sheet of the N-dimensional state. A change of one sign
+flips a variable's contribution, so the projection changes by one axis
+reflection rather than jumping to an unrelated basis. The heat map is
+continuous inside a tile, but it is not a single continuous field across tile
+boundaries, because each tile is a different projection. The **Single slice**
+layout is the continuous version; the atlas is for browsing many projections
+at once. `Re-permute atlas` rotates which variables the Gray bits address.
+
+A **Single slice** layout is also available. It uses one random orthonormal
+pair, with a slow Givens drift through N-space and an independent in-plane
+spin. The depth cue maps `residual` to brightness: particles near the slice
+glow, particles in the hidden dimensions fade. Screen coordinates are
+multiplied by `sqrt(N/2)`, so the cloud stays a useful size as `N` grows.
+
+## The heat map
+
+The optional heat map is a full-screen fragment-shader pass over each slice. For
+each pixel it lifts the screen coordinate back to the slice point `x·u + y·v`,
+then evaluates the strongest clause potential at that point:
+
+```
+heat = max_j  1 / (Σ_{k=1..3} (x·u[a_k] + y·v[a_k] - q_k)² + ε²)
+```
+
+That is the actual clause repulsion field restricted to the current 2-D slice,
+not a projection of a precomputed blob. The result is colour-mapped from dark
+blue to hot orange and composited under the particles.
+
+## GPU pipeline
+
+The scene is rendered with a small custom WebGL 2 harness; all shaders are
+authored with RMSL and compiled with `compileGlsl`. This is deliberate: RMSL
+1.17's scene renderer has RGBA8-only render targets and always owns the full
+canvas, while this simulation needs float/packed state targets and many
+sub-viewports for the atlas.
+
+- **State:** ping-pong RGBA32F textures (`posA/posB`, `velA/velB`) when
+  `EXT_color_buffer_float` is available.
+- **Fallback:** RGBA8 textures with 16-bit fixed-point packing when float render
+  targets are unavailable. No extensions are required for this path.
+- **Passes:** velocity/force → position → per-view display projection → particle
+  and clause-marker draws.
+- **Clause data:** read-only float `DataTexture`s. Basis vectors and clause
+  anchors are also read-only float textures.
+- **Particles:** instanced quads sample a small `P × 1` display texture. The
+  display texture stores normalized x, y, depth brightness, and speed.
+- **Views:** one canvas. The atlas draws each tile with `gl.viewport` +
+  `gl.scissor`; the single-slice layout uses the whole canvas. The simulation
+  runs once per frame; only the projection and draw are repeated per tile.
+
+### Quality
+
+Exact particle-particle forces are `O(P²)`. For larger particle counts, enable
+**Sampled neighbours**, which gives each particle a deterministic set of 24, 48,
+or 96 interaction partners. The clause loop is cheap by comparison.
+
+Approximate comfortable ranges:
+
+- float32 + exact pairs: around 512–1024 particles, depending on `N` and GPU
+- packed16 + exact pairs: roughly half that
+- sampled neighbours: a few thousand particles
+- hard limits: 128 variables, 600 clauses, 2048 particles
+
+## Controls
+
+- **Problem:** sample dropdown, textarea, upload/drop, Apply
+- **Simulation:** particle count, pause, reset, new/re-permute slices, clause
+  force, particle force, damping, wall radius
+- **Slice view:** layout (Gray atlas / single slice), atlas grid and tile
+  codes, heat map on/off and intensity, clause markers, drift/spin (single
+  slice), zoom, particle size, depth cue
+- **Quality:** sampled neighbours and count, force packed16 fallback
+
+The frame rate and active backend are shown in the panel. `Force packed16
+fallback` is useful for testing the portable path even when float targets are
+available.
+
+## Files
+
+```
+src/
+  cnf.ts                   DIMACS parser, clause corners, sample problems
+  slice.ts                 random 2-D slice, Givens drift, spin, projection
+  atlas.ts                 Gray code and tile sign-vector projections
+  gpu/gl.ts                WebGL helpers: programs, targets, textures
+  gpu/shaders.ts           RMSL shader graphs for all passes
+  gpu/gpu-sim.ts           ping-pong simulation, atlas views, stats
+  gpu/types.ts             params and stats types
+  components/SimulationView.tsx  canvas, atlas codes, single label, lifecycle
+  components/ControlPanel.tsx    the control surface
+  App.tsx                  app state, parsing, uploads
+```
+
+## Notes
+
+This is a relaxation, not a SAT solver. The particles settle into regions that
+are far from the forbidden corners; they are not rounded to a binary assignment
+or checked for satisfiability.
+
+The heat map uses the strongest clause potential at each pixel (a max, not a
+sum), which keeps the forbidden regions readable instead of washing the whole
+slice in orange.
+
+The one-bit-at-a-time ordering is a binary reflected Gray code. Huffman coding
+is a different prefix code used for compression.

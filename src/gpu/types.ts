@@ -1,0 +1,71 @@
+export type SimParams = {
+  viewMode: "single" | "atlas";
+  atlasSize: number;
+  showAtlasCodes: boolean;
+  clauseStrength: number;
+  particleStrength: number;
+  damping: number;
+  wallStrength: number;
+  wallRadius: number;
+  clauseEps: number;
+  particleEps: number;
+  maxForce: number;
+  driftSpeed: number;
+  spinSpeed: number;
+  zoom: number;
+  depthFalloff: number;
+  heatGain: number;
+  heatOpacity: number;
+  pointSize: number;
+  showHeat: boolean;
+  showClauses: boolean;
+  sampled: boolean;
+  neighborCount: number;
+  forcePacked: boolean;
+};
+
+export const DEFAULT_PARAMS: SimParams = {
+  viewMode: "atlas",
+  atlasSize: 8,
+  showAtlasCodes: true,
+  clauseStrength: 2.4,
+  particleStrength: 0.18,
+  damping: 1.4,
+  wallStrength: 8,
+  wallRadius: 2.6,
+  clauseEps: 0.14,
+  particleEps: 0.12,
+  maxForce: 60,
+  driftSpeed: 0.045,
+  spinSpeed: 0.025,
+  zoom: 1,
+  depthFalloff: 0.8,
+  heatGain: 0.25,
+  heatOpacity: 0.6,
+  pointSize: 6,
+  showHeat: true,
+  showClauses: true,
+  sampled: false,
+  neighborCount: 48,
+  forcePacked: false,
+};
+
+export type ViewInfo = {
+  index: number;
+  uTop: number[];
+  vTop: number[];
+};
+
+export type GpuStats = {
+  fps: number;
+  backend: string;
+  particleCount: number;
+  numVars: number;
+  clauseCount: number;
+  views: ViewInfo[];
+};
+
+export type GpuCallbacks = {
+  onStats: (stats: GpuStats) => void;
+  onError: (message: string) => void;
+};
