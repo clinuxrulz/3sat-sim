@@ -200,9 +200,10 @@ export default function ControlPanel(props: Props) {
         </label>
 
         <p class="fineprint">
-          All three run the same force and position graph. Changing the target
-          rebuilds and resets the particle state. GLSL is the default; compare
-          FPS with WASM on the same problem and particle count.
+          All three implement the same force and position equations. WebGPU
+          uses a storage-buffer compute graph. Changing the target rebuilds and
+          resets the particle state. GLSL is the default; compare FPS with WASM
+          on the same problem and particle count.
         </p>
 
         <p class="fineprint solution-hint">

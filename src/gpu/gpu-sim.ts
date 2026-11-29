@@ -727,7 +727,7 @@ export class GpuSim {
       }
       this.webgpuPhysics?.dispose();
       this.webgpuPhysics = physics;
-      this.physicsLabel = "GPU · WebGPU physics";
+      this.physicsLabel = "GPU · WebGPU compute";
     } catch (error) {
       if (this.disposed || generation !== this.webgpuGeneration) return;
       this.callbacks.onError(

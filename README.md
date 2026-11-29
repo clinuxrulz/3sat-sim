@@ -8,8 +8,8 @@ particle whose sign-rounded assignment satisfies every clause grows, glows
 green, and freezes in place.
 
 The UI is **Solid 2**, the shaders are authored in **RMSL**, and rendering uses
-a WebGL 2 ping-pong fragment-shader pipeline. The physics graph itself can be
-compiled to GLSL, WASM, or WGSL from the same source.
+a WebGL 2 ping-pong fragment-shader pipeline. The physics equations are also
+compiled to WASM and to a WebGPU compute graph.
 
 ## Run it
 
@@ -169,19 +169,22 @@ blue to hot orange and composited under the particles.
 
 ## Physics targets
 
-The force and position passes share one RMSL graph and can be compiled for
-three targets, selectable under **Physics target**:
+The force and position equations can be compiled for three targets, selectable
+under **Physics target**:
 
 - **GLSL fragment** (default) — the velocity/force and position passes run as
   WebGL 2 fragment shaders, ping-ponging RGBA32F state textures.
-- **WASM grid** — `compileWasmGrid` compiles the same two graphs to WebAssembly
-  and evaluates them over the whole particle grid on the CPU. The resulting
-  positions and velocities are uploaded to the WebGL renderer each frame.
-- **WebGPU** — `compileWgsl.fragment` compiles the same graphs to WGSL, which
-  run as two `rgba32float` render passes. The result is copied back to the host
-  and uploaded to the WebGL renderer. This target requires `navigator.gpu` and
-  is experimental; the readback is intentional so the renderer can stay the
-  same, but it is not a fully GPU-resident pipeline.
+- **WASM grid** — `compileWasmGrid` compiles the same fragment graphs to
+  WebAssembly and evaluates them over the whole particle grid on the CPU. The
+  resulting positions and velocities are uploaded to the WebGL renderer each
+  frame.
+- **WebGPU** — a compute graph built with RMSL `instancedArray` storage buffers
+  and `invocationIndex()`, dispatched through `createWgslCompute`. The force
+  root writes velocity and the integration root reads it back in the same
+  invocation. The final state is copied to the host and uploaded to the WebGL
+  renderer. This target requires `navigator.gpu`; the readback is intentional
+  so the renderer can stay the same, but the physics itself is GPU-resident
+  across multi-substep frames.
 
 GLSL is the default target. Switching targets rebuilds the simulation and
 resets the particle state, so compare them on the same problem and particle
@@ -260,7 +263,8 @@ src/
   gpu/gl.ts                WebGL helpers: programs, targets, textures
   gpu/shaders.ts           RMSL shader graphs for all passes
   gpu/gpu-sim.ts           ping-pong simulation, atlas views, stats
-  gpu/physics-webgpu.ts    WGSL physics passes and readback for WebGPU
+  gpu/physics-compute.ts   RMSL storage-buffer compute graph for WebGPU
+  gpu/physics-webgpu.ts    WebGPU compute adapter and state readback
   gpu/types.ts             params and stats types
   components/SimulationView.tsx  canvas, atlas codes, single label, lifecycle
   components/ControlPanel.tsx    the control surface
