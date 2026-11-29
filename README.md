@@ -26,6 +26,18 @@ Then open the printed local URL. Build a production bundle with:
 pnpm build
 ```
 
+## Deploy to GitHub Pages
+
+`.github/workflows/gh-pages.yml` builds on every push to `main` and publishes
+`dist` to the `gh-pages` branch with `peaceiris/actions-gh-pages`. You can also
+run it manually from **Actions → Deploy to GitHub Pages → Run workflow**.
+
+For the site to be served, set **Settings → Pages → Build and deployment →
+Source** to **Deploy from a branch**, then choose the `gh-pages` branch and the
+`/ (root)` folder. The site is available at
+`https://<user>.github.io/3sat-sim/`; Vite uses `base: "./"`, so the same build
+also works under a custom domain or a different repository path.
+
 ## Example problems
 
 The problem dropdown includes several built-in instances, so you do not need to
