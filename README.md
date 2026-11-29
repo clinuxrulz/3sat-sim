@@ -46,6 +46,7 @@ find a CNF file:
 
 - **Tiny** — 3 variables, 2 clauses
 - **Unsat** — all eight clauses over 3 variables
+- **Unsat 24×120** — a larger random unsatisfiable instance
 - **Planted 8×16**, **Random 10×24**, **Planted 12×30**, **Planted 16×40**
 - **Hard 24×102** — two satisfying assignments
 - **Hard 28×119** — a single satisfying assignment
@@ -152,6 +153,16 @@ The list is collapsed by default on phones and expands from the bottom of the
 canvas. A small solution-data pass packs each particle's rounded assignment
 into an RGBA8 texture; the CPU reads it back a few times per second, which is
 cheap compared with reading the floating-point particle state.
+
+## Hyper-sphere detection
+
+A separate 1×1 reduction pass computes the mean particle position, the mean
+distance of particles from that mean, and the RMS spread of those distances.
+When the mean radius is non-trivial and the relative spread is below 0.2, a
+**Hyper-sphere detected** label appears in the top-right of the stage. It is
+meant for unsat instances, where the particle field often settles onto a shell
+instead of a satisfying corner. The label also shows the measured radius and
+relative spread.
 
 ## The heat map
 

@@ -72,6 +72,17 @@ export type SolutionInfo = {
   closeness: number;
 };
 
+export type ShapeStats = {
+  /** True when every particle sits at a similar distance from their mean. */
+  sphere: boolean;
+  /** Mean distance from the mean particle position. */
+  radius: number;
+  /** RMS deviation of those distances. */
+  spread: number;
+  /** spread / radius, the scale-free shell thickness. */
+  relativeSpread: number;
+};
+
 export type GpuStats = {
   fps: number;
   backend: string;
@@ -82,6 +93,7 @@ export type GpuStats = {
   views: ViewInfo[];
   solutions: SolutionInfo[];
   solutionParticles: number;
+  shape: ShapeStats | null;
 };
 
 export type GpuCallbacks = {

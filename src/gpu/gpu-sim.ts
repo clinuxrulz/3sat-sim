@@ -24,6 +24,7 @@ import {
   forceNode,
   positionNode,
   POSITION_LIMIT,
+  SHAPE_LIMIT,
   VELOCITY_LIMIT,
   type ShaderSet,
   type SimConfig,
@@ -32,6 +33,7 @@ import { WebGpuPhysics } from "./physics-webgpu";
 import type {
   GpuCallbacks,
   GpuStats,
+  ShapeStats,
   SimParams,
   SolutionInfo,
   ViewInfo,
@@ -62,6 +64,7 @@ type Programs = {
   heat: ProgramInfo;
   solution: ProgramInfo;
   solutionData: ProgramInfo;
+  shape: ProgramInfo;
   particle: ProgramInfo;
   clause: ProgramInfo;
 };
@@ -105,6 +108,10 @@ function pack16JS(value: number, low: number, high: number): [number, number] {
   return [highByte, lowByte];
 }
 
+function unpack16JS(highByte: number, lowByte: number, low: number, high: number): number {
+  return ((highByte * 256 + lowByte) / 65535) * (high - low) + low;
+}
+
 export class GpuSim {
   private readonly canvas: HTMLCanvasElement;
   private readonly callbacks: GpuCallbacks;
@@ -133,6 +140,7 @@ export class GpuSim {
   private clauseDisplayRT: RenderTarget | null = null;
   private solutionRT: RenderTarget | null = null;
   private solutionDataRT: RenderTarget | null = null;
+  private shapeRT: RenderTarget | null = null;
   private clauseVarsTex: WebGLTexture | null = null;
   private clauseQTex: WebGLTexture | null = null;
   private anchorTex: WebGLTexture | null = null;
@@ -153,6 +161,7 @@ export class GpuSim {
   private solutionRows = 1;
   private solutions: SolutionInfo[] = [];
   private solutionParticles = 0;
+  private shape: ShapeStats | null = null;
 
   private cpuPos: Float32Array<ArrayBuffer> = new Float32Array(0);
   private cpuVel: Float32Array<ArrayBuffer> = new Float32Array(0);
@@ -290,6 +299,7 @@ export class GpuSim {
     this.clearSolution();
     this.solutions = [];
     this.solutionParticles = 0;
+    this.shape = null;
     this.cur = 0;
     this.accumulator = 0;
   }
@@ -485,6 +495,7 @@ export class GpuSim {
         vertex,
         this.shaders.solutionDataFragment,
       ),
+      shape: compileProgram(gl, vertex, this.shaders.shapeFragment),
       particle: compileProgram(
         gl,
         this.shaders.particleVertex,
@@ -539,6 +550,8 @@ export class GpuSim {
       this.solutionRows,
       "packed16",
     );
+    this.shapeRT = createTarget(gl, 1, 1, "packed16");
+    this.shape = null;
     this.cur = 0;
     this.accumulator = 0;
     this.setupPhysicsBackend();
@@ -1207,6 +1220,47 @@ export class GpuSim {
     return (index === 0 ? this.velA : this.velB)!;
   }
 
+  private renderShape(): void {
+    if (
+      !this.programs ||
+      !this.shapeRT ||
+      !this.posA ||
+      !this.posB
+    ) {
+      return;
+    }
+    const gl = this.gl;
+    gl.disable(gl.BLEND);
+    gl.disable(gl.SCISSOR_TEST);
+    gl.disable(gl.DEPTH_TEST);
+    gl.bindVertexArray(this.vao);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.shapeRT.framebuffer);
+    gl.viewport(0, 0, 1, 1);
+    gl.useProgram(this.programs.shape.program);
+    bindTexture(gl, 0, this.posTarget(this.cur).texture);
+    uniform1i(gl, this.programs.shape, "uPos", 0);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  }
+
+  private readShape(): ShapeStats | null {
+    if (!this.shapeRT) return null;
+    const gl = this.gl;
+    const bytes = new Uint8Array(4);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.shapeRT.framebuffer);
+    gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, bytes);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+
+    const radius = unpack16JS(bytes[0]!, bytes[1]!, 0, SHAPE_LIMIT);
+    const spread = unpack16JS(bytes[2]!, bytes[3]!, 0, SHAPE_LIMIT);
+    const relativeSpread = radius > 1e-6 ? spread / radius : 0;
+    return {
+      sphere: radius > 0.25 && relativeSpread < 0.2,
+      radius,
+      spread,
+      relativeSpread,
+    };
+  }
+
   private readSolutions(): void {
     if (
       this.disposed ||
@@ -1281,6 +1335,8 @@ export class GpuSim {
   }
 
   private emitStats(fps: number): void {
+    this.renderShape();
+    this.shape = this.readShape();
     this.readSolutions();
 
     const views: ViewInfo[] =
@@ -1305,6 +1361,7 @@ export class GpuSim {
       views,
       solutions: this.solutions,
       solutionParticles: this.solutionParticles,
+      shape: this.shape,
     };
     this.callbacks.onStats(stats);
   }
@@ -1358,6 +1415,7 @@ export class GpuSim {
       this.clauseDisplayRT,
       this.solutionRT,
       this.solutionDataRT,
+      this.shapeRT,
     ];
     for (const target of targets) {
       if (target) deleteTarget(gl, target);
@@ -1370,6 +1428,7 @@ export class GpuSim {
     this.clauseDisplayRT = null;
     this.solutionRT = null;
     this.solutionDataRT = null;
+    this.shapeRT = null;
     this.initialData = null;
     this.basisData = new Float32Array(0);
     this.basisU = new Float32Array(0);

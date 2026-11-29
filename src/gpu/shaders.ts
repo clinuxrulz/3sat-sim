@@ -55,6 +55,7 @@ export type ShaderSet = {
   heatFragment: string;
   solutionFragment: string;
   solutionDataFragment: string;
+  shapeFragment: string;
   particleVertex: string;
   particleFragment: string;
   clauseVertex: string;
@@ -65,6 +66,8 @@ export type ShaderSet = {
 // modes; packed16 maps them into the 16-bit range.
 export const POSITION_LIMIT = 4;
 export const VELOCITY_LIMIT = 8;
+/** Range used to pack the shape readout into a 1×1 RGBA8 target. */
+export const SHAPE_LIMIT = 48;
 
 type N = any;
 
@@ -632,6 +635,49 @@ function solutionDataFragment(config: SimConfig): string {
   );
 }
 
+function shapeFragment(config: SimConfig): string {
+  const { mode, rows, particleCount } = config;
+  return compileGlsl.fragment(
+    Fn(() => {
+      const mean = vec4(0, 0, 0, 0).toVar();
+      Loop({ end: particleCount, name: "i" }, ({ i }) => {
+        Loop({ end: rows, name: "r" }, ({ r }) => {
+          mean.addAssign(readRow(uPos, i, r, mode));
+        });
+      });
+      mean.assign(mean.div(float(particleCount)));
+
+      const radiusSum = float(0).toVar();
+      Loop({ end: particleCount, name: "i" }, ({ i }) => {
+        const distanceSq = float(0).toVar();
+        Loop({ end: rows, name: "r" }, ({ r }) => {
+          const delta = readRow(uPos, i, r, mode).sub(mean);
+          distanceSq.addAssign(dot(delta, delta));
+        });
+        radiusSum.addAssign(sqrt(distanceSq));
+      });
+
+      const radius = radiusSum.div(float(particleCount));
+      const spreadSq = float(0).toVar();
+      Loop({ end: particleCount, name: "i" }, ({ i }) => {
+        const distanceSq = float(0).toVar();
+        Loop({ end: rows, name: "r" }, ({ r }) => {
+          const delta = readRow(uPos, i, r, mode).sub(mean);
+          distanceSq.addAssign(dot(delta, delta));
+        });
+        const offset = sqrt(distanceSq).sub(radius);
+        spreadSq.addAssign(offset.mul(offset));
+      });
+      const spread = sqrt(spreadSq.div(float(particleCount)));
+
+      return vec4(
+        pack16(radius, 0, SHAPE_LIMIT),
+        pack16(spread, 0, SHAPE_LIMIT),
+      );
+    })(),
+  );
+}
+
 function particleVertexSource(
   useSpeed: boolean,
   useSolution: boolean,
@@ -701,6 +747,7 @@ export function buildShaders(config: SimConfig): ShaderSet {
     heatFragment: heatFragment(config),
     solutionFragment: solutionFragment(config),
     solutionDataFragment: solutionDataFragment(config),
+    shapeFragment: shapeFragment(config),
     particleVertex: particleVertexSource(true, true),
     particleFragment: particleFragmentSource(false),
     clauseVertex: particleVertexSource(false, false),

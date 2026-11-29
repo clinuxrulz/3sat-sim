@@ -167,6 +167,21 @@ export default function App() {
 
         <SolutionsPanel solutions={stats()?.solutions ?? []} />
 
+        <Show when={stats()?.shape}>
+          {(shape) => (
+            <Show when={shape().sphere}>
+              <div class="shape-label">
+                <span class="shape-dot" aria-hidden="true" />
+                <span>Hyper-sphere detected</span>
+                <span class="shape-meta">
+                  r {shape().radius.toFixed(2)} · spread{" "}
+                  {(shape().relativeSpread * 100).toFixed(0)}%
+                </span>
+              </div>
+            </Show>
+          )}
+        </Show>
+
         <div
           class="menu-backdrop"
           aria-hidden="true"
